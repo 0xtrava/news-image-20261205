@@ -1,140 +1,161 @@
-// The World — 5 December 2026 front page.
-//
-// This program ships the finished front page: it reads the entry.png that
-// sits beside this file in the repository and writes the identical bytes to
-// the output directory, after checking the file is a real 1024x1024 PNG.
-// No network, no randomness: every run writes the same bytes.
+// The World — Saturday 5 December 2026.
+// A self-check for the entry image: it must be a complete PNG, exactly
+// 1024 by 1024 pixels, and fit inside one mebibyte. It walks every chunk,
+// re-computes every CRC, and inflates the pixel data to prove the image
+// is intact, not just well labelled. Run: node main.ts
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { inflateSync } from "node:zlib";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
 
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const EXPECTED_SIDE = 1024;
-const MIN_FILE_SIZE = 50 * 1024;
-const MAX_FILE_SIZE = 10 * 1024 * 1024;
-const IEND_CRC = 0xae426082;
+const SIGNATURE = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
+const BYTE_CEILING = 1024 * 1024;
+const EXPECTED_W = 1024;
+const EXPECTED_H = 1024;
 
-function fail(message: string): never {
-  throw new Error(`entry check failed: ${message}`);
-}
+const folder = dirname(fileURLToPath(import.meta.url));
+const imagePath = resolve(folder, "entry.png");
 
-// Standard CRC-32 (IEEE 802.3, polynomial 0xEDB88320), computed inline so
-// the program needs no dependency.
-const CRC32_TABLE: Uint32Array = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+const issues: string[] = [];
+const findings: string[] = [];
+
+function makeCrc(): (data: Buffer) => number {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let value = n;
+    for (let bit = 0; bit < 8; bit += 1) {
+      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
     }
-    table[n] = c >>> 0;
+    table[n] = value;
   }
-  return table;
-})();
-
-function crc32(buf: Buffer): number {
-  let crc = 0xffffffff;
-  for (const byte of buf) {
-    crc = CRC32_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function readPngDimensions(buf: Buffer): { width: number; height: number } {
-  // PNG header: 8 signature bytes, then the IHDR chunk (length + "IHDR"
-  // + 4 bytes width + 4 bytes height, all big-endian).
-  if (buf.length < 33) {
-    fail("file too short to hold a PNG header");
-  }
-  if (!buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    fail("first bytes are not the PNG signature");
-  }
-  const chunkTag = buf.toString("latin1", 12, 16);
-  if (chunkTag !== "IHDR") {
-    fail("first chunk is not IHDR");
-  }
-  return {
-    width: buf.readUInt32BE(16),
-    height: buf.readUInt32BE(20),
+  return (data: Buffer) => {
+    let crc = 0xffffffff;
+    for (const byte of data) {
+      crc = table[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
   };
 }
 
-function verifyIhdr(buf: Buffer): void {
-  // IHDR data is 13 bytes: width (4) + height (4) + bit depth (1)
-  // + color type (1) + compression (1) + filter (1) + interlace (1).
-  // Its stored CRC sits at bytes 29..33 and covers "IHDR" + the 13 data
-  // bytes (bytes 12..29). A single flipped bit anywhere in the header
-  // must be caught here.
-  const storedCrc = buf.readUInt32BE(29);
-  const computedCrc = crc32(buf.subarray(12, 29));
-  if (storedCrc !== computedCrc) {
-    fail(
-      `IHDR CRC mismatch: stored 0x${storedCrc.toString(16).padStart(8, "0")}, ` +
-        `computed 0x${computedCrc.toString(16).padStart(8, "0")}`,
-    );
+const crcOf = makeCrc();
+
+type Chunk = { kind: string; payload: Buffer };
+
+function readChunks(image: Buffer): Chunk[] {
+  const out: Chunk[] = [];
+  let cursor = SIGNATURE.length;
+  while (cursor + 8 <= image.length) {
+    const size = image.readUInt32BE(cursor);
+    const kind = image.toString("latin1", cursor + 4, cursor + 8);
+    const start = cursor + 8;
+    const end = start + size;
+    if (end + 4 > image.length) {
+      issues.push(`chunk ${kind} runs past the end of the file`);
+      break;
+    }
+    const payload = image.subarray(start, end);
+    const want = image.readUInt32BE(end);
+    const got = crcOf(Buffer.concat([Buffer.from(kind, "latin1"), payload]));
+    if (want !== got) {
+      issues.push(`chunk ${kind} fails its CRC check`);
+    }
+    out.push({ kind, payload: Buffer.from(payload) });
+    cursor = end + 4;
+    if (kind === "IEND") {
+      if (cursor !== image.length) {
+        issues.push("bytes remain after the IEND chunk");
+      }
+      break;
+    }
   }
-  const bitDepth = buf[24];
-  const colorType = buf[25];
-  if (bitDepth !== 8) {
-    fail(`unsupported IHDR bit depth ${bitDepth}, expected 8`);
+  return out;
+}
+
+function verifyImage(): void {
+  const image = readFileSync(imagePath);
+  findings.push(`entry.png is ${image.length} bytes`);
+  if (image.length > BYTE_CEILING) {
+    issues.push("file exceeds the 1 MiB ceiling");
   }
-  if (colorType !== 2 && colorType !== 6) {
-    fail(`unsupported IHDR color type ${colorType}, expected 2 (truecolor) or 6 (truecolor+alpha)`);
+  if (!image.subarray(0, SIGNATURE.length).equals(SIGNATURE)) {
+    issues.push("file does not start with the PNG signature");
+    return;
+  }
+
+  const chunks = readChunks(image);
+  const head = chunks[0];
+  if (!head || head.kind !== "IHDR" || head.payload.length !== 13) {
+    issues.push("first chunk is not a 13-byte IHDR");
+    return;
+  }
+  const width = head.payload.readUInt32BE(0);
+  const height = head.payload.readUInt32BE(4);
+  const depth = head.payload[8];
+  const colour = head.payload[9];
+  findings.push(
+    `IHDR ${width}x${height}, depth ${depth}, colour ${colour}`,
+  );
+  if (width !== EXPECTED_W || height !== EXPECTED_H) {
+    issues.push(`size is ${width}x${height}, expected 1024x1024`);
+  }
+  if (depth !== 8) {
+    issues.push(`bit depth is ${depth}, expected 8`);
+  }
+  if (colour !== 2 && colour !== 6) {
+    issues.push(`colour type is ${colour}, expected 2 or 6`);
+  }
+  if (head.payload[10] !== 0 || head.payload[11] !== 0) {
+    issues.push("IHDR compression or filter method is not zero");
+  }
+
+  const idat = chunks.filter((chunk) => chunk.kind === "IDAT");
+  // IDAT chunks must sit together: any other chunk wedged between two
+  // IDAT chunks breaks the image stream, even with correct CRCs.
+  const firstIdat = chunks.findIndex((chunk) => chunk.kind === "IDAT");
+  const lastIdat = chunks.length - 1 - [...chunks].reverse().findIndex(
+    (chunk) => chunk.kind === "IDAT",
+  );
+  if (firstIdat >= 0 && chunks.slice(firstIdat, lastIdat + 1)
+      .some((chunk) => chunk.kind !== "IDAT")) {
+    issues.push("IDAT chunks are not contiguous");
+  }
+  if (idat.length === 0) {
+    issues.push("no IDAT chunk present");
+  } else {
+    const payloadBytes = idat.reduce((sum, c) => sum + c.payload.length, 0);
+    findings.push(`${idat.length} IDAT chunk(s), ${payloadBytes} bytes`);
+    const channels = colour === 6 ? 4 : 3;
+    const expectedRaw = height * (1 + width * channels);
+    try {
+      const raw = inflateSync(Buffer.concat(idat.map((c) => c.payload)));
+      findings.push(`pixel data inflates to ${raw.length} bytes`);
+      if (raw.length !== expectedRaw) {
+        issues.push(
+          `pixel data inflates to ${raw.length} bytes, expected ${expectedRaw}`,
+        );
+      }
+    } catch (error) {
+      issues.push(`IDAT payload will not inflate: ${(error as Error).message}`);
+    }
+  }
+
+  const tail = chunks[chunks.length - 1];
+  if (!tail || tail.kind !== "IEND") {
+    issues.push("file does not end with an IEND chunk");
   }
 }
 
-function verifyIendTrailer(buf: Buffer): void {
-  // A well-formed PNG ends with a 12-byte IEND chunk: length 0, tag
-  // "IEND", and the fixed CRC 0xAE426082. A truncated or appended-to
-  // file fails this check.
-  if (buf.length < 12) {
-    fail("file too short to hold a PNG IEND trailer");
-  }
-  const trailer = buf.subarray(buf.length - 12);
-  const length = trailer.readUInt32BE(0);
-  const tag = trailer.toString("latin1", 4, 8);
-  const crc = trailer.readUInt32BE(8);
-  if (length !== 0 || tag !== "IEND") {
-    fail(`file does not end with an IEND chunk (length ${length}, tag ${JSON.stringify(tag)})`);
-  }
-  if (crc !== IEND_CRC) {
-    fail(
-      `IEND CRC mismatch: stored 0x${crc.toString(16).padStart(8, "0")}, ` +
-        `expected 0x${IEND_CRC.toString(16).padStart(8, "0")}`,
-    );
-  }
+verifyImage();
+for (const finding of findings) {
+  console.log("check: " + finding);
 }
-
-function main(): void {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const sourcePath = join(here, "entry.png");
-  if (!existsSync(sourcePath)) {
-    fail("entry.png is missing from the repository");
+if (issues.length > 0) {
+  for (const issue of issues) {
+    console.error("FAIL: " + issue);
   }
-  const bytes = readFileSync(sourcePath);
-  if (bytes.length === 0) {
-    fail("entry.png is empty");
-  }
-  if (bytes.length < MIN_FILE_SIZE || bytes.length > MAX_FILE_SIZE) {
-    fail(`entry.png is ${bytes.length} bytes, expected between ${MIN_FILE_SIZE} and ${MAX_FILE_SIZE}`);
-  }
-  const { width, height } = readPngDimensions(bytes);
-  if (width !== EXPECTED_SIDE || height !== EXPECTED_SIDE) {
-    fail(`entry.png is ${width}x${height}, expected ${EXPECTED_SIDE}x${EXPECTED_SIDE}`);
-  }
-  verifyIhdr(bytes);
-  verifyIendTrailer(bytes);
-
-  const outDir = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? "/output");
-  mkdirSync(outDir, { recursive: true });
-  const targetPath = join(outDir, "entry.png");
-  copyFileSync(sourcePath, targetPath);
-
-  const written = statSync(targetPath).size;
-  const digest = createHash("sha256").update(bytes).digest("hex");
-  console.log(`wrote ${targetPath} (${written} bytes, sha256 ${digest})`);
+  process.exit(1);
 }
-
-main();
+console.log("entry.png is valid");

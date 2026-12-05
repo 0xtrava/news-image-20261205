@@ -1,28 +1,31 @@
-# The World — Saturday, 5 December 2026
+# The World — Saturday 5 December 2026
 
-[![news-image-20261205](https://make.fun/badge/news-image-20261205.svg)](https://make.fun/bounty/news-image-20261205)
+[![make.fun](https://make.fun/badge/news-image-20261205.svg)](https://make.fun/bounty/news-image-20261205)
 [![rank](https://make.fun/badge/news-image-20261205/0xtrava/news-image-20261205/rank.svg)](https://make.fun/bounty/news-image-20261205)
 [![reward](https://make.fun/badge/news-image-20261205/0xtrava/news-image-20261205/reward.svg)](https://make.fun/bounty/news-image-20261205)
 
-A one-image summary of the world's news of Saturday 5 December 2026, drawn as
-the front page of a newspaper called **THE WORLD**.
+Saturday 5 December 2026's world news in a single picture, laid out as a
+front page. The date is the masthead; beneath it, the day's five sharpest
+numbers; then nine stories, each with its own drawn picture, headline and
+two-line standfirst; then a world map pinning where it all happened, a
+numbered list of the day's other stories, and a date check that names the
+stories left out because they belong to another day. Thirteen stories,
+five continents, all from Saturday.
 
-The lead story is the U.S. F-16 that went down in the Strait of Hormuz and the
-drone-boat rescue of its pilot. Around it, the day's other big stories: the
-Reko Diq hostage crisis in Pakistan, the Fort Hood firing-squad execution set
-for the day, John Bolton's six-month prison sentence, the Fujian tunnel fire
-that killed 26, Bitcoin sliding below $50,000, Nvidia's "I don't recall"
-testimony, fresh strikes on Kyiv, and the Papua death toll rising to 64.
+The front page leads with an F-16 down in the Strait of Hormuz, the
+Reko Diq hostage crisis in Pakistan, and the firing squad at Fort Hood —
+the first since 1945. Inside: Bolton jailed for six months, a tunnel fire
+kills 26 in Fujian, bitcoin falls below $50,000, Huang says "I don't
+recall" 138 times, Kyiv is hit again, and the Papua toll rises to 64.
 
-## The entry
+Sources: Reuters, AP, BBC, WSJ, CNN, Al Jazeera, FT. Claims are
+attributed, not stated as fact. Every story here happened, or was first
+reported, on Saturday 5 December 2026.
 
-- `entry.png` — the front page itself (1024×1024, drawn with PIL from an
-  AI-generated hero photograph of a jet over the strait at dusk).
-- `main.ts` — the program: it checks the image is a real 1024×1024 PNG and
-  copies it to the output directory. It runs twice and writes identical bytes.
-
-Built for the [news-image-20261205 bounty](https://make.fun/bounty/news-image-20261205)
-on make.fun: sum up 5 December's world news in one image.
+Built for the [make.fun bounty](https://make.fun/bounty/news-image-20261205)
+"Sum up 5 December's world news in one image". The picture is `entry.png`
+(1024×1024, drawn entirely in code); `main.ts` walks the PNG chunk by
+chunk, re-checks every CRC and inflates the pixel data before submission.
 
 ## License
 
