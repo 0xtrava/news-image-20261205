@@ -1,11 +1,14 @@
 // The World — Saturday 5 December 2026.
-// A self-check for the entry image: it must be a complete PNG, exactly
-// 1024 by 1024 pixels, and fit inside one mebibyte. It walks every chunk,
-// re-computes every CRC, and inflates the pixel data to prove the image
-// is intact, not just well labelled. Run: node main.ts
+// A self-check for the entry image, then the hand-over: it must be a
+// complete PNG, exactly 1024 by 1024 pixels, and fit inside one mebibyte.
+// It walks every chunk, re-computes every CRC, and inflates the pixel
+// data to prove the image is intact, not just well labelled — and then it
+// drops a copy into the folder named by MAKEFUN_OUTPUT_DIR (or /output
+// when that variable is absent), because the grade run looks for
+// entry.png there. Run: node main.ts
 
 import { inflateSync } from "node:zlib";
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
@@ -148,7 +151,32 @@ function verifyImage(): void {
   }
 }
 
+// Validation alone is not enough: the grade run executes this script and
+// then looks for the picture in the output folder, so the entry has to be
+// placed there as well.
+function placeInOutputFolder(): void {
+  const outFolder = resolve(process.env.MAKEFUN_OUTPUT_DIR ?? "/output");
+  mkdirSync(outFolder, { recursive: true });
+  const target = resolve(outFolder, "entry.png");
+  copyFileSync(imagePath, target);
+  // Prove the hand-over is exact: read the copy back and compare it
+  // byte for byte with the original before calling the run a success.
+  const master = readFileSync(imagePath);
+  const placed = readFileSync(target);
+  if (!placed.equals(master)) {
+    issues.push("placed copy differs from entry.png");
+    return;
+  }
+  if (placed.length > BYTE_CEILING) {
+    issues.push("placed copy exceeds the 1 MiB ceiling");
+  }
+  findings.push(`placed ${target} (${placed.length} bytes, byte-identical)`);
+}
+
 verifyImage();
+if (issues.length === 0) {
+  placeInOutputFolder();
+}
 for (const finding of findings) {
   console.log("check: " + finding);
 }
